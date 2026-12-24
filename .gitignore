@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.log
+.env
+.env.*
+romi.db
+romi.db-*
+master.key
+backups/
+checkpoints/
+workspace/
+.DS_Store

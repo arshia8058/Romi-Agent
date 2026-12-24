@@ -1,0 +1,1 @@
+{"description":"Example plugin: greet tool","minRomiVersion":"0.1.0","name":"hello","permissions":[],"tools":[{"description":"Return a greeting","name":"greet","parameters":{"properties":{"who":{"type":"string"}},"type":"object"}}],"version":"1.0.0"}
