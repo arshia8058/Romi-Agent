@@ -12,13 +12,17 @@ Persian quickstart: [README.fa.md](README.fa.md)
 
 ## Install (Ubuntu x64 / ARM64)
 
-Option A — single binary:
+Option A — ZIP (recommended for manual upload to a server):
 
 ```bash
-# download romi-agent-linux-x64 (or -arm64) from GitHub Releases, then:
+# download romi-agent-linux-x64.zip (or -arm64.zip) from GitHub Releases,
+# upload it to the server, then extract it there:
+unzip romi-agent-linux-x64.zip
 chmod +x romi-agent-linux-x64
 sudo ./romi-agent-linux-x64 install
 ```
+
+The raw binary and a smaller `.tar.xz` are attached to each release too.
 
 Option B — tiny bootstrap script (downloads the ~26 MiB `.tar.xz`, verifies SHA-256):
 
