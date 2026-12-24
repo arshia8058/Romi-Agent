@@ -3,7 +3,7 @@
 Autonomous AI agent for **server management, coding and DevOps** — Telegram-first,
 single-file install on Ubuntu. No manual Node.js/npm/dependency installation.
 
-> **Status: v0.2.0-preview.** This is a working preview, **not** a stable/production
+> **Status: v0.2.1-preview.** This is a working preview, **not** a stable/production
 > release. It has been tested against local mock Telegram/provider servers and with a
 > clean-install run of the built binary — **not yet** against real Telegram, a real
 > AI provider, or a clean Ubuntu VPS. See the honest status table below.

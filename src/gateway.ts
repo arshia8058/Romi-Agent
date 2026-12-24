@@ -1,12 +1,12 @@
 import * as fs from 'fs'; import * as path from 'path';
 import {Store,botToken} from './db'; import {Telegram,TgUpdate} from './telegram';
-import {PRESETS,preset,validateProvider,ProviderConfig} from './providers';
+import {PRESETS,preset,validateProvider,ProviderConfig,normalizeEndpoint} from './providers';
 import {runAgentTask,cancelTask,recoverTasks,pickProvider} from './agent';
 import {systemInfo,fmtBytes,detectFramework,classifyCommand,runArgv} from './system';
 import {listPlugins} from './plugins'; import {createBackup,checkUpdate,applyUpdate} from './backup';
 import {tailLog,log} from './log'; import {redact,truncate,safeJsonParse} from './util'; import {VERSION} from './config';
 import {getBrowser,LIGHTPANDA_VERSION} from './browser';
-interface Conv{step:string;data:Record<string,string>}
+interface Conv{step:string;data:Record<string,string>;expires:number}
 const HELP=`🤖 Romi-Agent ${VERSION}
 Just send a message = task for the agent (prefix /coding /devops /debug /security /research /monitor for a specialist role).
 /status system+agent • /models /providers /addprovider /removeprovider /switchmodel
@@ -19,28 +19,42 @@ export class Gateway{
   tg:Telegram; adminId:string; private conv=new Map<string,Conv>();
   private approvals=new Map<string,{resolve:(b:boolean)=>void;userId:string;expires:number}>();
   private rate=new Map<string,number[]>(); private running=true; private browserInstalling=false;
+  private unauthReply=new Map<string,number>();
   constructor(private store:Store){this.tg=new Telegram(botToken(store));this.adminId=store.kvGet('admin_user_id')}
   stop(){this.running=false}
   private rateOk(userId:string){const now=Date.now();const limit=Number(this.store.getSetting('rate_limit_per_min'))||30;
     const arr=(this.rate.get(userId)??[]).filter(t=>now-t<60000);arr.push(now);this.rate.set(userId,arr);return arr.length<=limit}
   async requestApproval(taskId:string,action:string,detail:string):Promise<boolean>{
     const aid=this.store.createApproval(taskId,this.adminId,action,detail);
-    await this.tg.send(this.adminId,`🔐 Approval needed\nTask: ${taskId}\nAction: ${action}\n${truncate(detail,1200)}\nExpires in 10 min.`,
-      [[{text:'✅ Approve',callback_data:'appr:'+aid},{text:'❌ Reject',callback_data:'rej:'+aid}]]);
-    return new Promise(resolve=>{this.approvals.set(aid,{resolve,userId:this.adminId,expires:Date.now()+600000});
+    // Register the waiter BEFORE sending: a fast tap must not find 'no pending'.
+    const decision=new Promise<boolean>(resolve=>{
+      this.approvals.set(aid,{resolve,userId:this.adminId,expires:Date.now()+600000});
       const t=setTimeout(()=>{if(this.approvals.delete(aid)){this.store.setApproval(aid,'expired');resolve(false)}},600000);
       t.unref();});
+    try{await this.tg.send(this.adminId,`🔐 Approval needed\nTask: ${taskId}\nAction: ${action}\n${truncate(detail,1200)}\nExpires in 10 min.`,
+      [[{text:'✅ Approve',callback_data:'appr:'+aid},{text:'❌ Reject',callback_data:'rej:'+aid}]]);}
+    catch(e){const pending=this.approvals.get(aid);this.approvals.delete(aid);
+      this.store.setApproval(aid,'expired');pending?.resolve(false);
+      log('error','approval send failed: '+redact((e as Error).message))}
+    return decision;
   }
   async run(){
     const recovered=recoverTasks(this.store);
     if(recovered)await this.tg.send(this.adminId,`♻️ Romi-Agent restarted. ${recovered} interrupted task(s) marked interrupted (see /tasks) — not silently resumed.`).catch(()=>{});
     let offset=Number(this.store.kvGet('tg_offset')||0);
+    await this.tg.deleteWebhook(); // a leftover webhook makes getUpdates fail with 409 forever
     log('info','gateway polling started');
+    let conflictNotified=false;
     while(this.running){
-      try{const updates=await this.tg.getUpdates(offset,25);
+      try{const updates=await this.tg.getUpdates(offset,25);conflictNotified=false;
         for(const u of updates){offset=u.update_id+1;this.store.kvSet('tg_offset',String(offset));
           this.handle(u).catch(e=>log('error','handle: '+(e as Error).message))}}
-      catch(e){log('error','poll: '+redact((e as Error).message));await new Promise(r=>setTimeout(r,3000))}
+      catch(e){const msg=redact((e as Error).message);log('error','poll: '+msg);
+        if(/409|conflict/i.test(msg)){ // another instance polling the same bot
+          if(!conflictNotified){conflictNotified=true;
+            await this.tg.send(this.adminId,'⚠️ Another Romi-Agent instance (or bot client) is polling this bot token — Telegram allows only one. Stop the other instance; this one keeps retrying.').catch(()=>{})}
+          await new Promise(r=>setTimeout(r,15000))}
+        else await new Promise(r=>setTimeout(r,3000))}
     }
   }
   // exposed for tests: process one update without polling
@@ -49,15 +63,21 @@ export class Gateway{
     const m=u.message;if(!m?.from)return;
     const userId=String(m.from.id),chatId=m.chat.id;
     if(userId!==this.adminId){log('warn',`unauthorized telegram user ${userId}`);this.store.audit(userId,'unauthorized','message rejected');
-      await this.tg.send(chatId,'⛔ Unauthorized. This agent is private.').catch(()=>{});return}
+      if(Date.now()-(this.unauthReply.get(userId)??0)>60000){this.unauthReply.set(userId,Date.now());
+        await this.tg.send(chatId,`⛔ Unauthorized. This agent is private.\nYour Telegram ID is ${userId} — if you are the owner, this ID must match the one entered at install time.`).catch(()=>{})}
+      return}
     if(!this.rateOk(userId)){await this.tg.send(chatId,'⏳ Rate limit — wait a minute.');return}
     if(m.document){if((m.document.file_size??0)>20*1048576){await this.tg.send(chatId,'❌ File too large (Telegram bot limit 20 MiB).');return}
       try{const dest=await this.tg.downloadFile(m.document.file_id,this.store.p.inbox,m.document.file_name||'file');
       await this.tg.send(chatId,`📥 Saved to inbox: ${dest} (${m.document.file_size??'?'} bytes). Ask me to analyze it.`)}
       catch(e){await this.tg.send(chatId,'❌ Download failed: '+(e as Error).message)}return}
-    const text=(m.text??'').trim();if(!text)return;
-    const conv=this.conv.get(userId);
-    if(conv&&!text.startsWith('/'))return this.onConv(chatId,userId,conv,text);
+    const text=(m.text??'').trim();
+    if(!text){if(m.photo||m.voice||m.video||m.sticker)
+      await this.tg.send(chatId,'ℹ️ I can read text and documents (files) for now — photos/voice are not supported yet. Send a file or describe it in text.');
+      return}
+    let conv=this.conv.get(userId);
+    if(conv&&Date.now()>conv.expires){this.conv.delete(userId);conv=undefined}
+    if(conv&&!text.startsWith('/'))return this.onConv(chatId,userId,conv,text,m.message_id);
     if(text.startsWith('/'))return this.onCommand(chatId,userId,text);
     return this.startTask(chatId,userId,'main',text);
   }
@@ -73,8 +93,8 @@ export class Gateway{
       this.approvals.delete(aid);const ok=data.startsWith('appr:');
       this.store.setApproval(aid,ok?'approved':'rejected');this.store.audit(userId,ok?'approve':'reject',row.action);
       pending.resolve(ok);await this.tg.send(chatId,ok?'✅ Approved.':'❌ Rejected.');return}
-    if(data.startsWith('prov:')){const type=data.slice(5);const p=preset(type)!;
-      this.conv.set(userId,{step:p.needsEndpoint?'endpoint':'apikey',data:{type}});
+    if(data.startsWith('prov:')){const type=data.slice(5);const p=preset(type);if(!p)return;
+      this.conv.set(userId,{step:p.needsEndpoint?'endpoint':'apikey',data:{type},expires:Date.now()+600000});
       await this.tg.send(chatId,p.needsEndpoint?`Endpoint URL for ${p.label} (default ${p.baseUrl||'—'}, send "-" for default):`
         :`Send API key for ${p.label} (stored encrypted, never shown again):`);return}
     if(data.startsWith('model:')){const conv=this.conv.get(userId);if(!conv)return;
@@ -93,8 +113,12 @@ export class Gateway{
         await this.tg.send(chatId,`✅ ${p.name} connected (${note}, ${models.length} models).`)}
       catch(e){this.store.updateProvider(p.id,{status:'error',last_error:redact((e as Error).message).slice(0,300)});
         await this.tg.send(chatId,'❌ '+p.name+' test FAILED: '+redact((e as Error).message))}return}
-    if(data.startsWith('rmprov:')){const pid=data.slice(7);const p=this.store.getProvider(pid);
+    if(data.startsWith('rmprov:')){const pid=data.slice(7);const p=this.store.getProvider(pid);if(!p)return;
+      await this.tg.send(chatId,`Remove provider ${p.name} (${p.default_model}) and its stored API key?`,
+        [[{text:'🗑 Yes, remove',callback_data:'rmprovok:'+pid},{text:'Cancel',callback_data:'rmprovno'}]]);return}
+    if(data.startsWith('rmprovok:')){const pid=data.slice(9);const p=this.store.getProvider(pid);
       this.store.deleteProvider(pid);await this.tg.send(chatId,'🗑 Removed provider '+(p?.name??pid));return}
+    if(data==='rmprovno'){await this.tg.send(chatId,'Cancelled.');return}
     if(data.startsWith('browser:'))return this.onBrowserAction(chatId,data.slice(8));
   }
   private async browserStatus(chatId:number){
@@ -143,13 +167,14 @@ export class Gateway{
       catch(e){return this.tg.send(chatId,'❌ Remove failed: '+redact((e as Error).message))}}
     return this.browserStatus(chatId);
   }
-  private async onConv(chatId:number,userId:string,conv:Conv,text:string){
+  private async onConv(chatId:number,userId:string,conv:Conv,text:string,messageId=0){
     const p=preset(conv.data.type)!;
-    if(conv.step==='endpoint'){conv.data.baseUrl=text==='-'?p.baseUrl:text.replace(/\/$/,'');
+    if(conv.step==='endpoint'){conv.data.baseUrl=text==='-'?p.baseUrl:normalizeEndpoint(text);
       if(p.needsKey||conv.data.type==='custom'){conv.step='apikey';
         await this.tg.send(chatId,conv.data.type==='custom'?'Send API key, or "-" if none (encrypted at rest):':'Send API key (encrypted at rest):');return}
       return this.validateAndPickModel(chatId,userId,conv)}
     if(conv.step==='apikey'){conv.data.apiKey=text==='-'?'':text;this.conv.set(userId,conv);
+      if(messageId)void this.tg.deleteMessage(chatId,messageId); // don't leave the key in chat history
       return this.validateAndPickModel(chatId,userId,conv)}
     if(conv.step==='model_manual'){conv.data.model=text;return this.finishAddProvider(chatId,userId,conv)}
     if(conv.step==='project_path'){this.conv.delete(userId);return this.addProject(chatId,text)}
@@ -200,13 +225,18 @@ export class Gateway{
     const taskId=this.store.createTask(String(chatId),userId,role,prompt,projId);
     const progressId=await this.tg.send(chatId,`⏳ Task ${taskId} (${role}) started…`);
     let lastEdit=0;const lines:string[]=[];
-    const result=await runAgentTask(this.store,taskId,{
+    let result:string;
+    try{result=await runAgentTask(this.store,taskId,{
       onProgress:s=>{lines.push(s);const now=Date.now();
         if(now-lastEdit>2500){lastEdit=now;this.tg.edit(chatId,progressId,'⏳ '+taskId+'\n'+truncate(lines.slice(-6).join('\n'),3000))}},
       requestApproval:(tid,action,detail)=>this.requestApproval(tid,action,detail),
-      sendPhoto:(p,caption)=>this.tg.sendPhoto(chatId,p,caption)});
+      sendPhoto:(p,caption)=>this.tg.sendPhoto(chatId,p,caption)});}
+    catch(e){result='❌ Task failed: '+redact((e as Error).message);
+      this.store.updateTask(taskId,{status:'failed',error:result.slice(0,500)})}
     await this.tg.edit(chatId,progressId,`✔️ ${taskId} finished`);
-    await this.tg.send(chatId,result);
+    try{await this.tg.send(chatId,result)}
+    catch(e){log('error','result send failed: '+redact((e as Error).message));
+      await this.tg.send(chatId,truncate(result,3500)).catch(()=>{})}
     return taskId;
   }
   private async onCommand(chatId:number,userId:string,text:string):Promise<unknown>{
@@ -215,7 +245,7 @@ export class Gateway{
     const roleCmd:Record<string,string>={'/coding':'coding','/devops':'devops','/debug':'debugger','/security':'security','/research':'research','/monitor':'monitor'};
     if(roleCmd[cmd]){if(!arg)return send('Usage: '+cmd+' <task>');return void await this.startTask(chatId,userId,roleCmd[cmd],arg)}
     switch(cmd){
-      case '/start':case '/help':return send(HELP);
+      case '/start':case '/help':this.conv.delete(userId);return send(HELP);
       case '/status':{const s=systemInfo();const picked=pickProvider(this.store,'main');
         return send(`🖥 ${s.hostname} (${s.platform}/${s.arch}) up ${Math.floor(s.uptimeSec/3600)}h\nCPU ${s.cpuPct}% load ${s.load.join('/')} • RAM ${s.mem.usedPct}% (${fmtBytes(s.mem.free)} free/${fmtBytes(s.mem.total)})\nDisk ${s.disk.usedPct}% (${fmtBytes(s.disk.free)} free) • Agent RSS ${s.agentRssMb} MiB • Node ${s.node}\nProvider: ${picked?picked.provider.name+' / '+picked.model:'⚠️ none — /addprovider'}\nTasks: ${this.store.listTasks(100).filter(t=>t.status==='running').length} running`)}
       case '/servers':{const s=systemInfo();return send(`This host only (multi-server registry is Phase 6+, not built yet):\n${s.hostname} ${s.platform} ${s.release} ${s.arch}, ${s.cpus} CPU (${s.cpuModel})`)}
@@ -228,7 +258,7 @@ export class Gateway{
         for(const p of ps)safeJsonParse<string[]>(p.models,[]).slice(0,10).forEach((m,i)=>
           kb.push([{text:`${p.name}: ${m}`.slice(0,60),callback_data:`switch:${p.id}:${i}`}]));
         return send('Pick active provider/model:',kb.slice(0,30))}
-      case '/addprovider':return send('Choose provider:',PRESETS.map(p=>[{text:p.label,callback_data:'prov:'+p.type}]));
+      case '/addprovider':this.conv.delete(userId);return send('Choose provider:',PRESETS.map(p=>[{text:p.label,callback_data:'prov:'+p.type}]));
       case '/removeprovider':{const ps=this.store.listProviders();if(!ps.length)return send('No providers.');
         return send('Remove which?',ps.map(p=>[{text:'🗑 '+p.name,callback_data:'rmprov:'+p.id}]))}
       case '/switchmodel':return this.onCommand(chatId,userId,'/models');
@@ -275,9 +305,15 @@ export class Gateway{
           if(!allowed.includes(k))return send('⚠️ Setting not editable here: '+k+'\nEditable: '+allowed.join(', '));
           const val=v.join(' ');
           if(numeric.includes(k)&&!(Number(val)>0))return send('⚠️ '+k+' must be a positive number.');
-          if(k==='browser_allow_private'&&!['0','1'].includes(val))return send('⚠️ browser_allow_private must be 0 or 1.');
+          const caps:Record<string,number>={max_steps:200,task_timeout_sec:7200,token_budget:5000000,
+            context_token_limit:500000,provider_timeout_ms:600000,provider_retries:5,rate_limit_per_min:600,
+            max_concurrent_tasks:8,browser_idle_sec:86400,monitor_interval_sec:86400};
+          if(caps[k]&&Number(val)>caps[k])return send('⚠️ '+k+' max is '+caps[k]+'.');
+          if(['browser_allow_private','monitor_enabled'].includes(k)&&!['0','1'].includes(val))
+            return send('⚠️ '+k+' must be 0 or 1.');
           if(['failover_providers','workspace_roots','plugin_auto_approve'].includes(k)){
-            try{if(!Array.isArray(JSON.parse(val)))throw new Error()}catch{return send('⚠️ '+k+' must be a JSON array, e.g. ["/path"]')}}
+            try{const arr=JSON.parse(val);if(!Array.isArray(arr)||arr.some(x=>typeof x!=='string'))throw new Error()}
+            catch{return send('⚠️ '+k+' must be a JSON array of strings, e.g. ["/path"]')}}
           this.store.setSetting(k,val);return send('✅ '+k+' = '+val)}
         return send(this.store.allSettings().map(s=>`${s.key} = ${s.value}`).join('\n'))}
       case '/logs':return send(truncate(tailLog(this.store.p.log,40))||'(empty)');

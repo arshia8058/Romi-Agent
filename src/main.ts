@@ -19,6 +19,12 @@ Usage: romi-agent [command]
   browser status|install|remove|test   optional Lightpanda web browser (~78 MB)
   version | help
 Env: ROMI_HOME (data dir), ROMI_NO_SYSTEMD=1, ROMI_TELEGRAM_API_BASE (tests)`;
+async function runGateway(store:Store){
+  const gw=new Gateway(store);startMonitor(store);
+  process.on('SIGTERM',()=>{gw.stop();process.exit(0)});
+  process.on('SIGINT',()=>{gw.stop();process.exit(0)});
+  await gw.run();
+}
 async function main(){
   const cmd=process.argv[2]??'';const arg=process.argv[3]??'';
   if(cmd==='version'||cmd==='--version'){console.log('romi-agent '+VERSION);return}
@@ -28,14 +34,16 @@ async function main(){
     switch(cmd){
       case '':if(!isConfigured(store)){const{systemd}=await runInstaller(store);
           if(systemd.includes('installed + enabled')){console.log('Service is running under systemd. Done.')}
-          else{console.log('Starting gateway in foreground (Ctrl+C to stop)…');
-            const gw=new Gateway(store);startMonitor(store);await gw.run()}
-        }else{const gw=new Gateway(store);startMonitor(store);await gw.run()}break;
-      case 'install':await runInstaller(store);break;
+          else await runGateway(store);
+        }else await runGateway(store);break;
+      case 'install':{const{systemd}=await runInstaller(store);
+        if(systemd.includes('installed + enabled'))console.log('Service is running under systemd. Done.');
+        else if(process.stdout.isTTY){console.log('No systemd service — starting gateway in foreground (Ctrl+C to stop).\nTip: re-run with sudo for an always-on systemd service, or keep this terminal/tmux session open.');
+          await runGateway(store)}
+        else console.log('Start the gateway with: romi-agent run');
+        break}
       case 'run':if(!isConfigured(store)){console.error('Not configured. Run: romi-agent install');process.exitCode=1;break}
-        {const gw=new Gateway(store);startMonitor(store);
-         process.on('SIGTERM',()=>{gw.stop();process.exit(0)});process.on('SIGINT',()=>{gw.stop();process.exit(0)});
-         await gw.run()}break;
+        await runGateway(store);break;
       case 'doctor':{const d=await doctor(store);console.log(d.lines.join('\n'));process.exitCode=d.ok?0:1;break}
       case 'status':{const s=systemInfo();console.log(JSON.stringify({version:VERSION,configured:isConfigured(store),
         home:store.p.home,providers:store.listProviders().map(p=>p.name+'/'+p.default_model),

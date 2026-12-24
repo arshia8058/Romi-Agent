@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.1-preview (unreleased)
+Debug/audit pass before first real-VPS install. Fixed: `/update` never found
+releases (GitHub /releases/latest excludes prereleases) + version compare +
+exact SHA256SUMS line match + streamed download; approval fast-tap race
+(task waited 10 min); browser spawn failure crashing the whole gateway;
+concurrent browser operations hanging CDP; snapshot selectors that matched
+nothing (nested elements); Anthropic/Gemini multi-tool results split across
+messages (API rejects); Telegram empty/lone-surrogate messages rejected;
+provider endpoint paste mistakes (missing scheme, full /chat/completions
+URL) now normalized; API-key chat message deleted after receipt; install
+without systemd now starts the gateway in the terminal instead of exiting
+with a dead bot; systemd unit no longer sandboxes away project/service
+writes; secret-file shell commands (master.key, romi.db, .ssh, .env, rm)
+now need approval; web_read fallback cannot be redirected into private
+addresses; queued-task /cancel is prompt and queue wait no longer eats the
+task timeout; file_read capped read (weak-VPS RAM); settings bounds;
+monitor toggle works without restart; provider-remove confirmation;
+unauthorized reply shows the sender their own ID; leftover Telegram webhook
+cleared at startup, polling-conflict notice. Docs: Persian README now
+documents the bootstrap zip; unzip/curl prerequisites stated.
+
 ## 0.2.0-preview (unreleased)
 Optional Lightpanda headless browser: `/browser` in Telegram (status/install
 ~78 MB checksum-verified download from Lightpanda's official GitHub/test/

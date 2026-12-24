@@ -9,7 +9,7 @@ function readBody(req) {
 }
 
 async function mockTelegram() {
-  const sent = [], edits = [], docs = [];
+  const sent = [], edits = [], docs = [], methods = [];
   let msgId = 100;
   const server = http.createServer(async (req, res) => {
     const url = req.url;
@@ -17,7 +17,7 @@ async function mockTelegram() {
     if (url.startsWith('/file/bot')) { res.writeHead(200); return res.end('mock file content'); }
     const m = url.match(/^\/bot[^/]+\/(\w+)$/);
     if (!m) { res.writeHead(404); return res.end('{}'); }
-    const method = m[1];
+    const method = m[1]; methods.push(method);
     const raw = await readBody(req);
     let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = { multipart: raw.slice(0, 200) }; }
     if (method === 'getMe') return json({ ok: true, result: { id: 424242, is_bot: true, username: 'romi_test_bot', first_name: 'Romi' } });
@@ -30,7 +30,7 @@ async function mockTelegram() {
     return json({ ok: true, result: true });
   });
   const port = await listen(server);
-  return { server, sent, edits, docs, base: `http://127.0.0.1:${port}`,
+  return { server, sent, edits, docs, methods, base: `http://127.0.0.1:${port}`,
     lastText: () => sent.length ? sent[sent.length - 1].text : '',
     allText: () => sent.map(s => s.text).join('\n---\n') };
 }

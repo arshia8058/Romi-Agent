@@ -30,6 +30,9 @@ else
 fi
 chmod +x "$BIN"
 DEST="${ROMI_INSTALL_DIR:-/usr/local/bin}"
-if [ -w "$DEST" ]; then cp "$BIN" "$DEST/romi-agent"; else sudo cp "$BIN" "$DEST/romi-agent"; fi
+mkdir -p "$DEST" 2>/dev/null || true
+if [ -w "$DEST" ]; then cp "$BIN" "$DEST/romi-agent";
+elif command -v sudo >/dev/null; then sudo cp "$BIN" "$DEST/romi-agent";
+else echo "Cannot write to $DEST and sudo is not available. Re-run as root, or set ROMI_INSTALL_DIR to a writable directory."; exit 1; fi
 echo "Installed to $DEST/romi-agent - starting installer..."
 exec "$DEST/romi-agent" install

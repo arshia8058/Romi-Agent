@@ -1,5 +1,5 @@
 import * as os from 'os'; import * as path from 'path';
-export const VERSION='0.2.0-preview';
+export const VERSION='0.2.1-preview';
 export function romiHome():string{
   if(process.env.ROMI_HOME)return path.resolve(process.env.ROMI_HOME);
   // root installs to /opt/romi-agent, normal users to ~/.romi-agent

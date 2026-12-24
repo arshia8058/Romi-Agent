@@ -210,6 +210,7 @@ test('monitor: threshold breach sends Telegram alert (mock)', async () => {
   const store = new Store(tmp());
   store.kvSet('bot_token_enc', store.box.encrypt(FAKE_TOKEN));
   store.kvSet('admin_user_id', String(ADMIN));
+  store.setSetting('monitor_enabled', '1');
   store.setSetting('monitor_mem_pct', '1'); // RAM used% will exceed 1
   await monitorTick(store);
   assert.ok(tg.allText().includes('Monitor alert'), tg.allText());

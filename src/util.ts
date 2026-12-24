@@ -5,7 +5,9 @@ export function ensureDir(p:string,mode=0o700,forceChmod=false){const existed=fs
 export function sha256(data:Buffer|string){return crypto.createHash('sha256').update(data).digest('hex')}
 export function nowIso(){return new Date().toISOString()}
 export function id(prefix='id'){return prefix+'_'+crypto.randomBytes(8).toString('hex')}
-export function truncate(s:string,n=3500){return s.length<=n?s:s.slice(0,n)+`\n…[truncated ${s.length-n} chars]`}
+export function truncate(s:string,n=3500){if(s.length<=n)return s;let cut=n;
+  const c=s.charCodeAt(cut-1);if(c>=0xd800&&c<=0xdbff)cut--; // never split a surrogate pair (Telegram rejects lone surrogates)
+  return s.slice(0,cut)+`\n…[truncated ${s.length-n} chars]`}
 export function redact(s:string):string{
   return s
    .replace(/\b\d{6,}:[A-Za-z0-9_-]{30,}\b/g,'[REDACTED-BOT-TOKEN]')

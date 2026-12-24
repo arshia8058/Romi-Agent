@@ -44,11 +44,13 @@ export function validateBrowserUrl(raw:string,allowPrivate:boolean):URL{
       ' (admin can allow via /settings browser_allow_private 1; opening one still needs approval)');
   return u;
 }
+export function redactUrl(raw:string):string{
+  try{const u=new URL(raw);if(u.password)u.password='***';return u.toString()}catch{return raw}}
 export interface BrowserStatus{installed:boolean;version?:string;path:string;running:boolean;currentUrl?:string;sizeBytes?:number}
 export interface Snapshot{url:string;title:string;text:string;links:{text:string;href:string}[];
   elements:{selector:string;tag:string;type:string;label:string}[]}
 export function formatSnapshot(s:Snapshot):string{
-  const lines=[`🌐 ${s.title||'(no title)'}\n${s.url}`,'',truncate(s.text||'(no visible text)',6000)];
+  const lines=[`🌐 ${s.title||'(no title)'}\n${redactUrl(s.url)}`,'',truncate(s.text||'(no visible text)',6000)];
   if(s.elements.length)lines.push('\nInteractive elements:\n'+s.elements.map(e=>
     `- ${e.selector} <${e.tag}${e.type?' type='+e.type:''}> ${e.label}`).join('\n'));
   if(s.links.length)lines.push('\nLinks:\n'+s.links.map(l=>`- ${l.text||l.href} -> ${l.href}`).join('\n'));
@@ -62,12 +64,17 @@ export class BrowserManager{
   private proc:ChildProcess|null=null; private ws:WsLike|null=null; private sessionId='';
   private seq=0; private pending=new Map<number,{resolve:(v:Record<string,unknown>)=>void;reject:(e:Error)=>void;timer:NodeJS.Timeout}>();
   private loadWaiters:(()=>void)[]=[]; private starting:Promise<void>|null=null;
-  private idleTimer:NodeJS.Timeout|null=null; private versionCache:{path:string;mtime:number;version:string}|null=null;
+  private idleTimer:NodeJS.Timeout|null=null; private opChain:Promise<unknown>=Promise.resolve(); private versionCache:{path:string;mtime:number;version:string}|null=null;
   currentUrl='';
   constructor(private store:Store){}
   binPath(){return process.env.ROMI_LIGHTPANDA_BIN||path.join(this.store.p.browser,'lightpanda')}
   private cookiePath(){return path.join(this.store.p.browser,'cookies.json')}
   allowPrivate(){return this.store.getSetting('browser_allow_private')==='1'}
+  // Serialize page operations: one shared page, concurrent tasks must not interleave
+  // navigations (proved: parallel opens hang CDP navigate until timeout).
+  private locked<T>(fn:()=>Promise<T>):Promise<T>{
+    const run=this.opChain.then(fn,fn);this.opChain=run.catch(()=>{});return run;
+  }
   // If egress goes through an HTTP proxy (common on restricted networks), the
   // proxy itself is often a private IP and --block-private-networks would block
   // ALL browsing. In that case skip the flag (URL-level private blocking in
@@ -101,6 +108,7 @@ export class BrowserManager{
     if(process.env.ROMI_LIGHTPANDA_BIN)throw new Error('ROMI_LIGHTPANDA_BIN is set — using that binary, nothing to install');
     const url=process.env.ROMI_LIGHTPANDA_URL||asset.url;
     const wantSha=(process.env.ROMI_LIGHTPANDA_SHA256||asset.sha256).toLowerCase();
+    await this.close().catch(()=>{}); // never swap the binary under a running session
     ensureDir(this.store.p.browser,0o700,true);
     const dest=path.join(this.store.p.browser,'lightpanda');
     const tmp=dest+'.download-'+process.pid;
@@ -115,6 +123,7 @@ export class BrowserManager{
       const reader=(r.body as ReadableStream<Uint8Array>).getReader();
       for(;;){const{done,value}=await reader.read();if(done)break;
         hash.update(value);got+=value.length;
+        if(got>asset.bytes*2)throw new Error('Download larger than expected — aborting (disk protection)');
         await new Promise<void>((res,rej)=>out.write(value,e=>e?rej(e):res()));
         const pct=total?Math.floor(got*100/total):0;
         if(onProgress&&pct!==lastPct){lastPct=pct;onProgress(Math.min(pct,100),got)}}
@@ -159,6 +168,10 @@ export class BrowserManager{
       const proc=spawn(this.binPath(),args,{env:lpEnv(),stdio:['ignore','pipe','pipe']});
       this.proc=proc;
       proc.stderr?.on('data',d=>log('warn','lightpanda: '+String(d).trim().slice(0,300)));
+      proc.on('error',e=>{log('error','lightpanda spawn failed: '+e.message);
+        if(this.proc===proc){this.proc=null;this.ws=null;this.sessionId='';
+          for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(new Error('Browser failed to start: '+e.message))}
+          this.pending.clear()}});
       proc.on('exit',code=>{if(this.proc===proc){this.proc=null;this.ws=null;this.sessionId='';
         for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(new Error('Browser process exited (code '+code+')'))}
         this.pending.clear();this.chmodCookies()}});
@@ -176,7 +189,9 @@ export class BrowserManager{
         ws.onopen=()=>{clearTimeout(t);resolve()};
         ws.onerror=()=>{clearTimeout(t);reject(new Error('CDP WebSocket connect failed'))}});
       ws.onmessage=e=>this.onCdpMessage(String(e.data));
-      ws.onclose=()=>{if(this.ws===ws){this.ws=null;this.sessionId=''}};
+      ws.onclose=()=>{if(this.ws===ws){this.ws=null;this.sessionId='';
+        for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(new Error('Browser connection closed'))}
+        this.pending.clear()}};
       const created=await this.cdp('Target.createTarget',{url:'about:blank'});
       const attach=await this.cdp('Target.attachToTarget',{targetId:created.targetId,flatten:true});
       this.sessionId=String(attach.sessionId);
@@ -217,7 +232,8 @@ export class BrowserManager{
       (r.exceptionDetails.exception?.description||r.exceptionDetails.text||'unknown'));
     return r.result?.value as T;
   }
-  async open(rawUrl:string):Promise<Snapshot>{
+  open(rawUrl:string){return this.locked(()=>this.openImpl(rawUrl))}
+  private async openImpl(rawUrl:string):Promise<Snapshot>{
     const u=validateBrowserUrl(rawUrl,this.allowPrivate());
     await this.ensureRunning();this.touchIdle();
     const loaded=this.waitLoad(15000);
@@ -225,14 +241,22 @@ export class BrowserManager{
     if(nav.errorText)throw new Error('Navigation failed: '+nav.errorText+' ('+u.toString()+')');
     await loaded;await sleep(400);
     this.currentUrl=u.toString();
-    return this.snapshot();
+    return this.snapshotImpl();
   }
-  async snapshot():Promise<Snapshot>{
+  snapshot(){return this.locked(()=>this.snapshotImpl())}
+  private async snapshotImpl():Promise<Snapshot>{
     await this.ensureRunning();this.touchIdle();
     const s=await this.evaluate<Snapshot>(`(()=>{const sel=e=>{if(e.id)return '#'+CSS.escape(e.id);
-      const n=e.getAttribute('name');if(n)return e.tagName.toLowerCase()+'[name="'+n+'"]';
-      const all=[...document.querySelectorAll(e.tagName.toLowerCase())];
-      return e.tagName.toLowerCase()+':nth-of-type('+(all.indexOf(e)+1)+')'};
+      const n=e.getAttribute('name');
+      if(n&&document.querySelectorAll(e.tagName.toLowerCase()+'[name="'+CSS.escape(n)+'"]').length===1)
+        return e.tagName.toLowerCase()+'[name="'+CSS.escape(n)+'"]';
+      const parts=[];let cur=e;
+      while(cur&&cur.tagName&&cur.tagName!=='HTML'){const tag=cur.tagName.toLowerCase();
+        if(cur.id){parts.unshift('#'+CSS.escape(cur.id));break}
+        const sibs=cur.parentElement?[...cur.parentElement.children].filter(c=>c.tagName===cur.tagName):[cur];
+        parts.unshift(sibs.length>1?tag+':nth-of-type('+(sibs.indexOf(cur)+1)+')':tag);
+        cur=cur.parentElement}
+      return parts.join(' > ')};
       const label=e=>(e.innerText||e.value||e.placeholder||e.getAttribute('aria-label')||'').trim().replace(/\\s+/g,' ').slice(0,80);
       const els=[...document.querySelectorAll('input,textarea,select,button,a[href],[role=button]')]
         .filter(e=>e.offsetParent!==null||e.tagName==='INPUT').slice(0,40)
@@ -243,7 +267,8 @@ export class BrowserManager{
         text:(document.body?document.body.innerText:'').slice(0,6000),links,elements:els}})()`);
     this.currentUrl=s.url;return s;
   }
-  async click(target:string):Promise<Snapshot>{
+  click(target:string){return this.locked(()=>this.clickImpl(target))}
+  private async clickImpl(target:string):Promise<Snapshot>{
     await this.ensureRunning();this.touchIdle();
     const loaded=this.waitLoad(8000);
     const r=await this.evaluate<{ok:boolean;error?:string;options?:string[]}>(`(()=>{const t=${JSON.stringify(target)};
@@ -256,9 +281,10 @@ export class BrowserManager{
       el.scrollIntoView();el.click();return{ok:true}})()`);
     if(!r.ok)throw new Error(r.error+(r.options?.length?'\nAvailable: '+r.options.join(' | '):''));
     await Promise.race([loaded,sleep(900)]);await sleep(300);
-    return this.snapshot();
+    return this.snapshotImpl();
   }
-  async type(selector:string,text:string,submit=false):Promise<Snapshot>{
+  type(selector:string,text:string,submit=false){return this.locked(()=>this.typeImpl(selector,text,submit))}
+  private async typeImpl(selector:string,text:string,submit=false):Promise<Snapshot>{
     await this.ensureRunning();this.touchIdle();
     const focused=await this.evaluate<{ok:boolean;error?:string}>(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});
       if(!el)return{ok:false,error:'No element matches selector: '+${JSON.stringify(selector)}};
@@ -278,9 +304,10 @@ export class BrowserManager{
         const f=el&&el.form;if(f)f.requestSubmit?f.requestSubmit():f.submit()})()`)}
       await Promise.race([loaded,sleep(1200)]);}
     await sleep(300);
-    return this.snapshot();
+    return this.snapshotImpl();
   }
-  async screenshot():Promise<{path:string;bytes:number}>{
+  screenshot(){return this.locked(()=>this.screenshotImpl())}
+  private async screenshotImpl():Promise<{path:string;bytes:number}>{
     await this.ensureRunning();this.touchIdle();
     const r=await this.cdp('Page.captureScreenshot',{format:'png'},true) as {data?:string};
     if(!r.data)throw new Error('Screenshot failed: empty response from browser');
@@ -312,7 +339,7 @@ export class BrowserManager{
       return truncate(r.stdout.trim(),12000);
     }
     // Light fallback reader: plain HTTP + tag strip. No JavaScript execution.
-    const resp=await fetchWithTimeout(u.toString(),{headers:{'User-Agent':'Romi-Agent web_read'}},15000);
+    const resp=await fetchGuarded(u,this.allowPrivate());
     if(!resp.ok)throw new Error('HTTP '+resp.status+' fetching '+u.toString());
     const html=Buffer.from(await resp.arrayBuffer()).subarray(0,1024*1024).toString('utf8');
     const text=html
@@ -326,6 +353,23 @@ export class BrowserManager{
     return truncate(text||'(no readable text found)',12000)+
       '\n\n[Note: read without a browser (no JavaScript). For JS-heavy pages, admin can install Lightpanda via /browser in Telegram.]';
   }
+}
+// Fetch following redirects manually, re-validating every hop: a public URL
+// must not be able to redirect the reader into a private/internal address.
+export async function fetchGuarded(start:URL,allowPrivate:boolean):Promise<Response>{
+  let url=start;
+  for(let hop=0;hop<=5;hop++){
+    const resp=await fetchWithTimeout(url.toString(),
+      {headers:{'User-Agent':'Romi-Agent web_read'},redirect:'manual'},15000);
+    if(resp.status>=300&&resp.status<400){
+      const loc=resp.headers.get('location');
+      if(!loc)return resp;
+      url=validateBrowserUrl(new URL(loc,url).toString(),allowPrivate);
+      continue;
+    }
+    return resp;
+  }
+  throw new Error('Too many redirects fetching '+start.toString());
 }
 const managers=new WeakMap<Store,BrowserManager>();
 export function getBrowser(store:Store):BrowserManager{

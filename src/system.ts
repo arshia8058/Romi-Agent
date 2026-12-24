@@ -4,7 +4,7 @@ export interface ExecResult{code:number;stdout:string;stderr:string;timedOut:boo
 export function runArgv(argv:string[],opts:{cwd?:string;timeoutMs?:number;maxBytes?:number}={}):Promise<ExecResult>{
   return new Promise(resolve=>{
     if(!argv.length||/[\0]/.test(argv.join(' ')))return resolve({code:2,stdout:'',stderr:'invalid argv',timedOut:false});
-    execFile(argv[0],argv.slice(1),{cwd:opts.cwd,timeout:opts.timeoutMs??30000,maxBuffer:opts.maxBytes??1024*1024,env:{...process.env,LC_ALL:'C'}},
+    execFile(argv[0],argv.slice(1),{cwd:opts.cwd,timeout:opts.timeoutMs??30000,maxBuffer:opts.maxBytes??8*1024*1024,env:{...process.env,LC_ALL:'C'}},
       (err,stdout,stderr)=>{const e=err as (Error&{code?:number|string;killed?:boolean})|null;
         resolve({code:typeof e?.code==='number'?e.code:(e?1:0),stdout:String(stdout),stderr:String(stderr||(e&&!stdout?e.message:'')),timedOut:!!e?.killed})});
   });
@@ -35,6 +35,8 @@ const DANGEROUS:RegExp[]=[
  /\b(curl|wget)\b.*\|\s*(sh|bash)/i,/\bsshd?_config\b/i,/\/etc\/(passwd|shadow|sudoers)/,
  /\bsudo\b/i,/\b(env|printenv)\b/,
  /\b(apt|apt-get|dpkg|yum|dnf|pacman)\b.*\b(install|remove|purge|upgrade)\b/i,
+ /master\.key|romi\.db|\.ssh\/|id_(rsa|ed25519|ecdsa)|\.env\b|credentials/i,
+ /\brm\b/i,/\btruncate\b.*-s\s*0/i,
  /\b(mount|umount|nc|netcat|ncat|ssh|scp|sftp|shred)\b/i,/\bfind\b.*-delete\b/,
  /\bsystemctl\b.*\b(start|enable|reload|daemon-reload)\b/i,
  /\bgit\b.*\bpush\b.*--force/i,/\bdocker\b.*\b(rm|prune|kill|stop)\b/i,/\bpm2\b.*\b(delete|kill)\b/i,

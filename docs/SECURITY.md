@@ -28,7 +28,8 @@
   approval-gated even when allowed via `browser_allow_private`; form
   submission approval-gated; cookies file 0600 in a 0700 dir. Page content
   is untrusted model input — approval prompts are the backstop.
-- **systemd unit**: `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=full`,
-  `ReadWritePaths=<data dir>`. Note: managing other services/projects may need
-  broader permissions — the agent runs as the installing user (root if installed
-  with sudo). Install as a dedicated non-root user if you do not need root powers.
+- **systemd unit**: `PrivateTmp`, `Restart=on-failure`. Filesystem sandboxing
+  (`ProtectSystem`/`NoNewPrivileges`) is deliberately NOT used: it silently
+  breaks the agent's core job (editing projects outside the data dir, managing
+  services). The approval gate is the control. The agent runs as the
+  installing user (root if installed with sudo). Install as a dedicated non-root user if you do not need root powers.

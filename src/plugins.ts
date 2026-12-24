@@ -20,7 +20,9 @@ export function listPlugins(store:Store):PluginInfo[]{
   return out;
 }
 export function loadPluginTools(store:Store):Tool[]{
-  const tools:Tool[]=[];const autoApprove=new Set(JSON.parse(store.getSetting('plugin_auto_approve')||'[]') as string[]);
+  const tools:Tool[]=[];let autoList:string[]=[];
+  try{const v=JSON.parse(store.getSetting('plugin_auto_approve')||'[]');if(Array.isArray(v))autoList=v.filter(x=>typeof x==='string')}catch{}
+  const autoApprove=new Set(autoList);
   for(const info of listPlugins(store)){if(!info.enabled||info.error)continue;
     try{const entry=path.join(info.dir,'index.js');
       // eslint-disable-next-line @typescript-eslint/no-require-imports

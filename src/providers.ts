@@ -36,6 +36,13 @@ async function req(url:string,init:RequestInit,cfg:ProviderConfig):Promise<unkno
   }throw lastErr;
 }
 const trimSlash=(s:string)=>s.replace(/\/$/,'');
+// Forgive common paste mistakes: missing scheme, or full /chat/completions|/models URL.
+export function normalizeEndpoint(raw:string):string{
+  let s=raw.trim().replace(/\/$/,'');
+  if(!s)return s;
+  if(!/^https?:\/\//i.test(s))s=(/^(localhost|127\.|10\.|192\.168\.|\[?::1)/i.test(s)?'http://':'https://')+s;
+  return s.replace(/\/(chat\/completions|models)$/,'');
+}
 export async function listModels(cfg:ProviderConfig):Promise<string[]>{
   const kind=preset(cfg.type)?.kind??'openai';const base=trimSlash(cfg.baseUrl);
   if(kind==='anthropic'){const j=await req(base+'/models',{headers:{'x-api-key':cfg.apiKey,'anthropic-version':'2023-06-01'}},cfg) as {data?:{id:string}[]};
@@ -63,14 +70,24 @@ export function toOpenAI(cfg:ProviderConfig,msgs:Msg[],tools:ToolDef[]){
 export function fromOpenAI(j:unknown):ChatResult{
   const o=j as {model?:string;choices?:{message?:{content?:string;tool_calls?:{id:string;function:{name:string;arguments:string}}[]}}[];usage?:{prompt_tokens?:number;completion_tokens?:number}};
   const m=o.choices?.[0]?.message??{};
-  return{content:m.content??'',model:o.model??'',usage:{input:o.usage?.prompt_tokens??0,output:o.usage?.completion_tokens??0},
-   toolCalls:(m.tool_calls??[]).map(t=>{let args:Record<string,unknown>={};try{args=JSON.parse(t.function.arguments)}catch{}return{id:t.id,name:t.function.name,args}})};
+  const rawContent=m.content as unknown;
+  const content=typeof rawContent==='string'?rawContent
+    :Array.isArray(rawContent)?rawContent.map(p=>(p as {text?:string})?.text??'').join(''):'';
+  return{content,model:o.model??'',usage:{input:o.usage?.prompt_tokens??0,output:o.usage?.completion_tokens??0},
+   toolCalls:(m.tool_calls??[]).map((t,i)=>{let args:Record<string,unknown>={};
+     const raw=t.function.arguments as unknown;
+     try{args=typeof raw==='string'?JSON.parse(raw):(raw as Record<string,unknown>)??{}}catch{}
+     return{id:t.id||'call_'+i,name:t.function.name,args}})};
 }
 export function toAnthropic(cfg:ProviderConfig,msgs:Msg[],tools:ToolDef[]){
   const system=msgs.filter(m=>m.role==='system').map(m=>m.content).join('\n');
   const messages:unknown[]=[];
   for(const m of msgs){if(m.role==='system')continue;
-    if(m.role==='tool')messages.push({role:'user',content:[{type:'tool_result',tool_use_id:m.toolCallId,content:m.content}]});
+    if(m.role==='tool'){const block={type:'tool_result',tool_use_id:m.toolCallId,content:m.content};
+      const last=messages[messages.length-1] as {role:string;content:unknown[]}|undefined;
+      // Anthropic requires ALL tool_result blocks for one assistant turn in ONE user message.
+      if(last&&last.role==='user'&&Array.isArray(last.content)&&(last.content[0] as {type:string})?.type==='tool_result')last.content.push(block);
+      else messages.push({role:'user',content:[block]});}
     else if(m.role==='assistant'&&m.toolCalls?.length)messages.push({role:'assistant',content:[
       ...(m.content?[{type:'text',text:m.content}]:[]),
       ...m.toolCalls.map(t=>({type:'tool_use',id:t.id,name:t.name,input:t.args}))]});
@@ -89,7 +106,10 @@ export function toGemini(cfg:ProviderConfig,msgs:Msg[],tools:ToolDef[]){
   const system=msgs.filter(m=>m.role==='system').map(m=>m.content).join('\n');
   const contents:unknown[]=[];
   for(const m of msgs){if(m.role==='system')continue;
-    if(m.role==='tool')contents.push({role:'user',parts:[{functionResponse:{name:m.name??'',response:{result:m.content}}}]});
+    if(m.role==='tool'){const part={functionResponse:{name:m.name??'',response:{result:m.content}}};
+      const last=contents[contents.length-1] as {role:string;parts:unknown[]}|undefined;
+      if(last&&last.role==='user'&&last.parts.some(p=>(p as {functionResponse?:unknown}).functionResponse))last.parts.push(part);
+      else contents.push({role:'user',parts:[part]});}
     else if(m.role==='assistant'&&m.toolCalls?.length)contents.push({role:'model',parts:[
       ...(m.content?[{text:m.content}]:[]),...m.toolCalls.map(t=>({functionCall:{name:t.name,args:t.args}}))]});
     else contents.push({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]});}

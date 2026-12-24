@@ -31,7 +31,10 @@ let runningCount=0;const waiters:(()=>void)[]=[];
 async function acquireSlot(store:Store,taskId:string):Promise<boolean>{
   const max=Math.max(1,Number(store.getSetting('max_concurrent_tasks'))||2);
   while(runningCount>=max){store.updateTask(taskId,{status:'queued',progress:'waiting for a free slot'});
-    await new Promise<void>(r=>waiters.push(r));
+    // Wake periodically so /cancel of a queued task takes effect promptly,
+    // not only when a running task finishes.
+    await Promise.race([new Promise<void>(r=>waiters.push(r)),
+      new Promise<void>(r=>{const t=setTimeout(r,500);t.unref()})]);
     if(cancelled.has(taskId))return false}
   runningCount++;return true;
 }
@@ -47,7 +50,7 @@ export async function runAgentTask(store:Store,taskId:string,hooks:AgentHooks):P
       return '⚠️ Another task is already working on this project ('+holder+'). Wait or /cancel it.'}
     projectLocks.set(project.path,taskId)}
   const maxSteps=Number(store.getSetting('max_steps'))||25;
-  const deadline=Date.now()+(Number(store.getSetting('task_timeout_sec'))||600)*1000;
+  let deadline=0; // set after a slot is acquired: queue wait must not eat the task budget
   const tokenBudget=Number(store.getSetting('token_budget'))||120000;
   const ctxLimit=Number(store.getSetting('context_token_limit'))||24000;
   const tools=toolsForRole(task.role,loadPluginTools(store));
@@ -66,6 +69,7 @@ export async function runAgentTask(store:Store,taskId:string,hooks:AgentHooks):P
   if(!await acquireSlot(store,taskId)){cancelled.delete(taskId);
     store.updateTask(taskId,{status:'cancelled'});if(project&&projectLocks.get(project.path)===taskId)projectLocks.delete(project.path);
     return '🛑 Task cancelled while queued.'}
+  deadline=Date.now()+(Number(store.getSetting('task_timeout_sec'))||600)*1000;
   store.updateTask(taskId,{status:'running',progress:'started'});
   let tokens=0;let finalText='';
   const ctx:ToolContext={store,taskId,userId:task.user_id,projectPath:project?.path,
@@ -107,7 +111,10 @@ export async function runAgentTask(store:Store,taskId:string,hooks:AgentHooks):P
             if(!approved)out='DENIED by admin. Do not retry this exact action; choose a safer alternative or explain.';
             else{hooks.onProgress(`🔧 ${call.name} …`);
               try{out=await tool.run(call.args,ctx)}catch(e){out='Error: '+(e as Error).message}
-              store.audit(task.user_id,'tool:'+call.name,redact(JSON.stringify(call.args)).slice(0,500))}}}
+              const auditArgs={...call.args};
+              if(call.name==='browser_type')auditArgs.text='[masked]'; // may be a password
+              if(call.name==='file_write'||call.name==='file_edit')auditArgs.content='[masked]';
+              store.audit(task.user_id,'tool:'+call.name,redact(JSON.stringify(auditArgs)).slice(0,500))}}}
         msgs.push({role:'tool',content:truncate(redact(out),8000),toolCallId:call.id,name:call.name});
       }
       if(step===maxSteps)finalText='⚠️ Reached max steps ('+maxSteps+') without a final answer. Progress saved; increase max_steps in /settings or split the task.';

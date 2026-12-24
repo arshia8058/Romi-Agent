@@ -11,7 +11,7 @@ const str=(a:Record<string,unknown>,k:string)=>String(a[k]??'');
 const num=(a:Record<string,unknown>,k:string,d:number)=>{const n=Number(a[k]);return Number.isFinite(n)?n:d};
 export function allowedRoots(store:Store):string[]{
   const extra=safeJsonParse<string[]>(store.getSetting('workspace_roots'),[]);
-  const roots=[store.p.workspace,...store.listProjects().map(p=>p.path),...extra];
+  const roots=[store.p.workspace,...store.listProjects().map(p=>p.path),...extra.filter(x=>typeof x==='string')];
   return [...new Set(roots.map(r=>path.resolve(r)))];
 }
 export function resolveAllowed(store:Store,p:string,ctx?:ToolContext):string{
@@ -34,7 +34,7 @@ function checkpoint(ctx:ToolContext,file:string):string{
   return dest;
 }
 export function rollbackCheckpoints(store:Store,taskId:string):string[]{
-  const dir=path.join(store.p.checkpoints,taskId);const restored:string[]=[];
+  const dir=path.join(store.p.checkpoints,path.basename(taskId));const restored:string[]=[];
   if(!fs.existsSync(dir))return restored;
   for(const f of fs.readdirSync(dir)){if(!f.endsWith('.meta.json'))continue;
     const meta=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8')) as {original:string};
@@ -83,10 +83,15 @@ export const TOOLS:Tool[]=[
     return `exit=${r.code}${r.timedOut?' (timeout)':''}\n${truncate((r.stdout+(r.stderr?'\n[stderr]\n'+r.stderr:''))||'(no output)')}`}},
  {name:'file_read',description:'Read a text file inside allowed roots (capped).',parameters:obj({path:S,max_bytes:{type:'number'}},['path']),
   run:async(a,ctx)=>{const p=resolveAllowed(ctx.store,str(a,'path'),ctx);
-    const buf=fs.readFileSync(p);return truncate(buf.toString('utf8'),Math.min(num(a,'max_bytes',20000),60000))}},
+    const cap=Math.min(num(a,'max_bytes',20000),60000);
+    const fd=fs.openSync(p,'r'); // capped read: never load a huge log into RAM on a weak VPS
+    try{const size=fs.fstatSync(fd).size;const buf=Buffer.alloc(Math.min(size,cap+1));
+      const n=fs.readSync(fd,buf,0,buf.length,0);
+      return truncate(buf.subarray(0,n).toString('utf8'),cap)+(size>cap?`\n[file is ${size} bytes, showing first ${cap}]`:'')}
+    finally{fs.closeSync(fd)}}},
  {name:'file_write',description:'Write/create a file inside allowed roots. Previous version checkpointed for rollback.',
   parameters:obj({path:S,content:S},['path','content']),
-  run:async(a,ctx)=>{const p=resolveAllowed(ctx.store,str(a,'path'),ctx);ensureDir(path.dirname(p));
+  run:async(a,ctx)=>{const p=resolveAllowed(ctx.store,str(a,'path'),ctx);ensureDir(path.dirname(p),0o755); // project dirs must stay readable by the app/web server
     const cp=checkpoint(ctx,p);fs.writeFileSync(p,str(a,'content'));
     return `Wrote ${p} (${str(a,'content').length} chars)${cp?' checkpoint='+cp:''}`}},
  {name:'file_edit',description:'Replace exact old_text with new_text in a file (must occur once unless replace_all). Checkpointed.',
@@ -123,7 +128,7 @@ export const TOOLS:Tool[]=[
     return truncate(r.stdout||r.stderr)}},
  {name:'project_detect',description:'Detect framework/package manager of a Node project directory.',parameters:obj({path:S},['path']),
   run:async(a,ctx)=>{const p=resolveAllowed(ctx.store,str(a,'path'),ctx);return JSON.stringify(detectFramework(p),null,1)}},
- {name:'http_check',description:'HTTP GET check: status + latency (no body dump).',parameters:obj({url:S},['url']),
+ {name:'http_check',description:'HTTP GET check: status + latency (no body dump).',parameters:obj({url:S},['url']),sensitive:'dynamic',
   run:async(a)=>{const t=Date.now();const r=await fetchWithTimeout(str(a,'url'),{},10000);
     return `HTTP ${r.status} in ${Date.now()-t}ms`}},
  {name:'memory_save',description:'Save a long-term memory (kind: fact|project|decision|error_solution|task).',
@@ -174,8 +179,10 @@ export function isSensitive(tool:Tool,args:Record<string,unknown>):{sensitive:bo
   if(tool.sensitive===true)return{sensitive:true,reason:tool.name+' always requires approval'};
   if(tool.sensitive==='dynamic'&&tool.name==='shell_run'){const argv=(args.argv as string[]||[]).map(String);
     const c=classifyCommand(argv);return{sensitive:c.dangerous,reason:c.reason}}
-  if((tool.name==='browser_open'||tool.name==='web_read')&&isPrivateUrl(String(args.url??'')))
+  if((tool.name==='browser_open'||tool.name==='web_read'||tool.name==='http_check')&&isPrivateUrl(String(args.url??'')))
     return{sensitive:true,reason:'private/local URL: '+String(args.url)};
+  if(tool.name==='browser_click'&&/\b(delete|remove|pay|purchase|confirm|submit|send|حذف|پرداخت|تأیید|ارسال)\b/i.test(String(args.target??'')))
+    return{sensitive:true,reason:'destructive-looking browser click: '+String(args.target)};
   if(tool.name==='browser_type'&&args.submit===true)
     return{sensitive:true,reason:'form submission via browser_type'};
   if(tool.name.startsWith('plugin_')&&tool.sensitive!==false)return{sensitive:true,reason:'plugin tool (grant in settings plugin_auto_approve to skip)'};

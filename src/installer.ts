@@ -34,13 +34,18 @@ export function systemCheck():string[]{
   if(diskInfo('/').free<200*1048576)lines.push('⚠️ Less than 200 MiB free disk.');
   return lines;
 }
+export function systemdUnit(home:string,exe:string):string{
+  // No ProtectSystem/NoNewPrivileges: they silently break editing projects
+  // outside the data dir and managing services — the agent's core job.
+  return `[Unit]\nDescription=Romi-Agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=${exe} run\nEnvironment=ROMI_HOME=${home}\nRestart=on-failure\nRestartSec=5\nPrivateTmp=true\n\n[Install]\nWantedBy=multi-user.target\n`;
+}
 export async function writeSystemdUnit(home:string):Promise<string>{
   if(process.env.ROMI_NO_SYSTEMD==='1')return 'skipped (ROMI_NO_SYSTEMD=1)';
   if(!await which('systemctl'))return 'systemd not found — run manually: romi-agent run';
   if(typeof process.getuid==='function'&&process.getuid()!==0)
     return 'not root — systemd unit not installed. Run manually (romi-agent run) or re-run installer with sudo.';
   const exe=process.execPath.includes('node')&&process.argv[1]?`${process.execPath} ${path.resolve(process.argv[1])}`:process.execPath;
-  const unit=`[Unit]\nDescription=Romi-Agent\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=${exe} run\nEnvironment=ROMI_HOME=${home}\nRestart=on-failure\nRestartSec=5\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=full\nReadWritePaths=${home}\n\n[Install]\nWantedBy=multi-user.target\n`;
+  const unit=systemdUnit(home,exe);
   fs.writeFileSync('/etc/systemd/system/romi-agent.service',unit);
   await runArgv(['systemctl','daemon-reload']);
   const r=await runArgv(['systemctl','enable','--now','romi-agent']);
