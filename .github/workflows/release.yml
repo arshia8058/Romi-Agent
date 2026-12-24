@@ -27,14 +27,17 @@ jobs:
         run: |
           ./dist/romi-agent-linux-${{ matrix.arch }} version
           ROMI_HOME=$(mktemp -d) ./dist/romi-agent-linux-${{ matrix.arch }} status
-      - name: Pack tar.xz (smaller download)
-        run: tar -cJf dist/romi-agent-linux-${{ matrix.arch }}.tar.xz -C dist romi-agent-linux-${{ matrix.arch }}
+      - name: Pack tar.xz (smaller download) and zip (easy manual extract)
+        run: |
+          tar -cJf dist/romi-agent-linux-${{ matrix.arch }}.tar.xz -C dist romi-agent-linux-${{ matrix.arch }}
+          cd dist && zip -9 romi-agent-linux-${{ matrix.arch }}.zip romi-agent-linux-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: romi-agent-linux-${{ matrix.arch }}
           path: |
             dist/romi-agent-linux-${{ matrix.arch }}
             dist/romi-agent-linux-${{ matrix.arch }}.tar.xz
+            dist/romi-agent-linux-${{ matrix.arch }}.zip
   release:
     needs: build
     runs-on: ubuntu-latest
