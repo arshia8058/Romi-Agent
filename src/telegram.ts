@@ -37,6 +37,14 @@ export class Telegram{
     const j=await r.json().catch(()=>null) as {ok:boolean;description?:string}|null;
     if(!j?.ok)throw new Error('sendDocument failed: '+(j?.description??r.status));
   }
+  async sendPhoto(chatId:number|string,filePath:string,caption=''){
+    const form=new FormData();
+    form.append('chat_id',String(chatId));if(caption)form.append('caption',caption.slice(0,1000));
+    form.append('photo',new Blob([fs.readFileSync(filePath)],{type:'image/png'}),path.basename(filePath));
+    const r=await fetchWithTimeout(`${this.base}/bot${this.token}/sendPhoto`,{method:'POST',body:form},60000);
+    const j=await r.json().catch(()=>null) as {ok:boolean;description?:string}|null;
+    if(!j?.ok)throw new Error('sendPhoto failed: '+(j?.description??r.status));
+  }
   async downloadFile(fileId:string,destDir:string,fileName:string):Promise<string>{
     const f=await this.call<{file_path:string}>('getFile',{file_id:fileId});
     const r=await fetchWithTimeout(`${this.base}/file/bot${this.token}/${f.file_path}`,{},60000);

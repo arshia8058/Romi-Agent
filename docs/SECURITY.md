@@ -21,6 +21,13 @@
   install plugins you trust; worker-thread isolation is future work.
 - **Updates**: SHA-256 verified against the release `SHA256SUMS`; mismatch =
   refusal, nothing touched. Previous binary kept for rollback.
+- **Browser (optional Lightpanda)**: separate process, never bundled;
+  checksum-pinned download from Lightpanda's official GitHub; telemetry
+  disabled; CDP control port on 127.0.0.1 only (random port, one connection);
+  private/local URLs blocked by default (incl. after DNS resolution) and
+  approval-gated even when allowed via `browser_allow_private`; form
+  submission approval-gated; cookies file 0600 in a 0700 dir. Page content
+  is untrusted model input — approval prompts are the backstop.
 - **systemd unit**: `NoNewPrivileges`, `PrivateTmp`, `ProtectSystem=full`,
   `ReadWritePaths=<data dir>`. Note: managing other services/projects may need
   broader permissions — the agent runs as the installing user (root if installed

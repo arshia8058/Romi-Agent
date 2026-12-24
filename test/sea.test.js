@@ -26,7 +26,8 @@ test('SEA binary: version, clean install via piped stdin, doctor, no plaintext s
     const env = { ROMI_HOME: home, ROMI_TELEGRAM_API_BASE: tg.base, ROMI_NO_SYSTEMD: '1' };
     try {
       const v = await run(BIN, ['version'], env);
-      assert.strictEqual(v.code, 0); assert.ok(v.out.includes('romi-agent 0.1.0'));
+      assert.strictEqual(v.code, 0);
+      assert.ok(v.out.includes('romi-agent ' + require('../package.json').version), v.out);
 
       const inst = await run(BIN, ['install'], env, FAKE_TOKEN + '\n' + ADMIN + '\n');
       assert.strictEqual(inst.code, 0, inst.out + inst.err);

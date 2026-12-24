@@ -3,7 +3,7 @@
 Autonomous AI agent for **server management, coding and DevOps** — Telegram-first,
 single-file install on Ubuntu. No manual Node.js/npm/dependency installation.
 
-> **Status: v0.1.0-preview.** This is a working preview, **not** a stable/production
+> **Status: v0.2.0-preview.** This is a working preview, **not** a stable/production
 > release. It has been tested against local mock Telegram/provider servers and with a
 > clean-install run of the built binary — **not yet** against real Telegram, a real
 > AI provider, or a clean Ubuntu VPS. See the honest status table below.
@@ -51,7 +51,7 @@ test message to the admin. Then in Telegram: `/start` → `/addprovider`.
   to task+user with expiry. Commands: `/start /help /status /models /providers
   /addprovider /removeprovider /switchmodel /memory /tasks /cancel /retry
   /servers /projects /terminal /settings /logs /plugins /update /backup
-  /rollback /rolemodel` plus role prefixes `/coding /devops /debug /security
+  /rollback /rolemodel /browser` plus role prefixes `/coding /devops /debug /security
   /research /monitor`. Plain messages become agent tasks.
 - **Providers managed from Telegram**: OpenAI, Anthropic, Google Gemini,
   OpenRouter, Groq, Together AI, DeepSeek, Mistral, Ollama, LM Studio, custom
@@ -73,6 +73,12 @@ test message to the admin. Then in Telegram: `/start` → `/addprovider`.
   error-solution) in SQLite, view/add/delete from Telegram, size-capped.
 - **Plugins**: folder + `plugin.json` manifest + CommonJS tools, disabled by
   default, approval-gated, 30s execution limit. (In-process — not a hard sandbox.)
+- **Browser (optional, new in 0.2.0)**: Lightpanda headless browser installed
+  on demand via `/browser` (~78 MB, checksum-verified, never bundled). Agent
+  tools `web_read`, `browser_open/snapshot/click/type/screenshot/close`;
+  private/local URLs blocked by default + approval-gated, form submission
+  approval-gated, telemetry off, localhost-only control port. Without it,
+  `web_read` is a plain no-JS reader. See [docs/BROWSER.md](docs/BROWSER.md).
 - **Monitoring**: CPU/RAM/disk thresholds with Telegram alerts (opt-in).
 - **Backup/update**: consistent SQLite backup with SHA-256 manifest + restore
   verification; update from GitHub Releases with checksum verification, refusal
@@ -93,6 +99,7 @@ test message to the admin. Then in Telegram: `/start` → `/addprovider`.
 | Server/coding tools | ✅ unit + integration tested (read/diagnose; changes via approved shell) |
 | Memory / projects / plugins / monitoring | ✅ tested (mock Telegram for alerts) |
 | Backup/restore, update checksum refusal | ✅ tested |
+| Browser (Lightpanda, optional) | 🧪 mock + real-binary local test; ⚠️ not yet on real VPS/Telegram; some complex/login sites may fail |
 | Multi-agent orchestration | ⚠️ roles + per-role tools only; no parallel sub-agent delegation yet |
 | Task resume after restart | ⚠️ interrupted tasks are marked honestly, not auto-resumed |
 | Web dashboard, WebSocket, PostgreSQL | ❌ Phase 8, not built (no fake UI) |
@@ -115,7 +122,7 @@ Requires Node ≥ 24 for development; end users need nothing (binary embeds Node
 
 Docs: [Architecture](docs/ARCHITECTURE.md) · [Install](docs/INSTALL.md) ·
 [Telegram](docs/TELEGRAM.md) · [Providers](docs/PROVIDERS.md) ·
-[Security](docs/SECURITY.md) · [Plugins](docs/PLUGINS.md) · [Roadmap](docs/ROADMAP.md)
+[Security](docs/SECURITY.md) · [Plugins](docs/PLUGINS.md) · [Browser](docs/BROWSER.md) · [Roadmap](docs/ROADMAP.md)
 
 ## License
 

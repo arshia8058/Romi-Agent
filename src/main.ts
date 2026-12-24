@@ -3,7 +3,8 @@ import * as fs from 'fs'; import * as path from 'path';
 import {Store,isConfigured} from './db'; import {VERSION,romiHome} from './config';
 import {runInstaller,doctor,repair} from './installer'; import {Gateway} from './gateway';
 import {createBackup,restoreBackup,verifyBackup,checkUpdate,applyUpdate} from './backup';
-import {initLog,log} from './log'; import {systemInfo,fmtBytes} from './system'; import {redact} from './util'; import {startMonitor} from './monitor';
+import {initLog,log} from './log'; import {systemInfo,fmtBytes} from './system'; import {redact,truncate} from './util'; import {startMonitor} from './monitor';
+import {getBrowser} from './browser';
 const HELP=`Romi-Agent ${VERSION} — autonomous server/coding/DevOps agent (Telegram-first)
 Usage: romi-agent [command]
   (no command)   install if not configured, else run gateway
@@ -15,6 +16,7 @@ Usage: romi-agent [command]
   restore <backup-dir>
   update [--check|--apply]
   repair         fix dirs/permissions/systemd
+  browser status|install|remove|test   optional Lightpanda web browser (~78 MB)
   version | help
 Env: ROMI_HOME (data dir), ROMI_NO_SYSTEMD=1, ROMI_TELEGRAM_API_BASE (tests)`;
 async function main(){
@@ -49,6 +51,19 @@ async function main(){
         if(info.newer&&arg==='--apply')console.log(await applyUpdate(info));
         else if(info.newer)console.log('Run: romi-agent update --apply');break}
       case 'repair':console.log((await repair(store)).join('\n'));break;
+      case 'browser':{const b=getBrowser(store);
+        if(arg==='install'){let last=-1;
+          const version=await b.install(pct=>{if(pct>=last+5||pct===100){last=pct;
+            process.stdout.write(`\rDownloading Lightpanda (~78 MB)… ${pct}%`)}});
+          console.log(`\n✅ Lightpanda ${version} installed (checksum verified) at ${b.binPath()}`)}
+        else if(arg==='remove'){await b.remove();console.log('🗑 Lightpanda removed (binary + cookies).')}
+        else if(arg==='test'){try{const s=await b.open('https://example.com');
+          console.log('✅ Browser test OK\nTitle: '+s.title+'\n'+truncate(s.text,500))}
+          finally{await b.close()}}
+        else{const st=await b.status();
+          console.log(st.installed?`🌐 Lightpanda ${st.version??'?'} installed at ${st.path} (${st.sizeBytes?fmtBytes(st.sizeBytes):'?'})`
+            :'🌐 Lightpanda not installed (optional). Install: romi-agent browser install  (~78 MB, checksum-verified)')}
+        break}
       default:console.error('Unknown command: '+cmd+'\n'+HELP);process.exitCode=1;
     }
   }catch(e){console.error('❌ '+redact((e as Error).message));log('error',(e as Error).message);process.exitCode=1}

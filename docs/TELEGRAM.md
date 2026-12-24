@@ -24,6 +24,7 @@ role: `/coding`, `/devops`, `/debug`, `/security`, `/research`, `/monitor`.
 | `/backup` | Create backup and send DB copy |
 | `/update [apply]` | Check/apply GitHub release update (checksum-verified, approval) |
 | `/rollback <taskId>` | Restore files checkpointed during that task |
+| `/browser [install\|test\|remove\|close]` | Optional Lightpanda browser: status/buttons, install (~78 MB), real test, remove, close session |
 
 Send a document (≤20 MiB) and it is saved to the workspace inbox for analysis.
 Sensitive actions show ✅/❌ approval buttons; they expire in 10 minutes and only

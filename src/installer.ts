@@ -1,6 +1,6 @@
 import * as fs from 'fs'; import * as os from 'os'; import * as path from 'path'; import * as readline from 'readline';
 import {Store,isConfigured} from './db'; import {Telegram,validateBotToken} from './telegram';
-import {diskInfo,fmtBytes,memInfo,runArgv,which} from './system'; import {VERSION} from './config'; import {ensureDir,redact} from './util';
+import {diskInfo,fmtBytes,memInfo,runArgv,which} from './system'; import {VERSION} from './config'; import {ensureDir,redact} from './util'; import {getBrowser} from './browser';
 // Piped stdin: buffer lines once (a fresh readline per question loses buffered input).
 let pipedLines:string[]|null=null;let pipedIdx=0;
 async function nextPipedLine():Promise<string>{
@@ -88,12 +88,15 @@ export async function doctor(store:Store):Promise<{ok:boolean;lines:string[]}>{
   const ps=store.listProviders();
   lines.push(ps.length?'✅ AI provider configured — '+ps.map(p=>p.name+'/'+p.default_model).join(', ')
     :'⚠️ No AI provider yet — add one with /addprovider in Telegram (not a failure)');
+  const bst=await getBrowser(store).status();
+  lines.push(bst.installed?'✅ Browser: Lightpanda '+(bst.version??'?')+' installed — '+bst.path
+    :'⚠️ Browser: Lightpanda not installed (optional, not a failure) — /browser in Telegram or: romi-agent browser install');
   lines.push(...systemCheck());
   return{ok,lines};
 }
 export async function repair(store:Store):Promise<string[]>{
   const lines:string[]=[];
-  for(const d of[store.p.home,store.p.workspace,store.p.inbox,store.p.backups,store.p.plugins,store.p.checkpoints]){
+  for(const d of[store.p.home,store.p.workspace,store.p.inbox,store.p.backups,store.p.plugins,store.p.checkpoints,store.p.browser]){
     ensureDir(d);lines.push('ensured dir '+d)}
   try{fs.chmodSync(path.join(store.p.home,'master.key'),0o600);lines.push('master.key chmod 600')}catch{}
   try{fs.chmodSync(store.p.db,0o600);lines.push('db chmod 600')}catch{}

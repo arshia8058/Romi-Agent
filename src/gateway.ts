@@ -5,6 +5,7 @@ import {runAgentTask,cancelTask,recoverTasks,pickProvider} from './agent';
 import {systemInfo,fmtBytes,detectFramework,classifyCommand,runArgv} from './system';
 import {listPlugins} from './plugins'; import {createBackup,checkUpdate,applyUpdate} from './backup';
 import {tailLog,log} from './log'; import {redact,truncate,safeJsonParse} from './util'; import {VERSION} from './config';
+import {getBrowser,LIGHTPANDA_VERSION} from './browser';
 interface Conv{step:string;data:Record<string,string>}
 const HELP=`🤖 Romi-Agent ${VERSION}
 Just send a message = task for the agent (prefix /coding /devops /debug /security /research /monitor for a specialist role).
@@ -12,11 +13,12 @@ Just send a message = task for the agent (prefix /coding /devops /debug /securit
 /memory list|add <text>|del <id> • /tasks • /cancel <taskId>
 /projects list|add <path> • /servers • /terminal <argv…> (approval for sensitive)
 /settings [key value] • /logs • /plugins [enable|disable <name>]
-/backup • /update [apply] • /rollback <taskId> • /retry <taskId> • /rolemodel <role> <providerId> <model> • /help`;
+/backup • /update [apply] • /rollback <taskId> • /retry <taskId> • /rolemodel <role> <providerId> <model>
+/browser [install|test|remove|close] — optional Lightpanda web browser for the agent • /help`;
 export class Gateway{
   tg:Telegram; adminId:string; private conv=new Map<string,Conv>();
   private approvals=new Map<string,{resolve:(b:boolean)=>void;userId:string;expires:number}>();
-  private rate=new Map<string,number[]>(); private running=true;
+  private rate=new Map<string,number[]>(); private running=true; private browserInstalling=false;
   constructor(private store:Store){this.tg=new Telegram(botToken(store));this.adminId=store.kvGet('admin_user_id')}
   stop(){this.running=false}
   private rateOk(userId:string){const now=Date.now();const limit=Number(this.store.getSetting('rate_limit_per_min'))||30;
@@ -93,6 +95,53 @@ export class Gateway{
         await this.tg.send(chatId,'❌ '+p.name+' test FAILED: '+redact((e as Error).message))}return}
     if(data.startsWith('rmprov:')){const pid=data.slice(7);const p=this.store.getProvider(pid);
       this.store.deleteProvider(pid);await this.tg.send(chatId,'🗑 Removed provider '+(p?.name??pid));return}
+    if(data.startsWith('browser:'))return this.onBrowserAction(chatId,data.slice(8));
+  }
+  private async browserStatus(chatId:number){
+    const b=getBrowser(this.store);const st=await b.status();
+    if(!st.installed)return this.tg.send(chatId,
+      `🌐 Browser: Lightpanda not installed.\nOptional lightweight headless browser (v${LIGHTPANDA_VERSION}, ~78 MB download from Lightpanda's official GitHub, checksum-verified). `+
+      `Lets the agent open/read/click/type on web pages and send screenshots. Without it, web_read still works as a plain no-JS reader.`,
+      [[{text:'⬇️ Install Lightpanda (~78 MB)',callback_data:'browser:install'}]]);
+    return this.tg.send(chatId,
+      `🌐 Browser: Lightpanda ${st.version??'(version unknown)'} installed (${st.sizeBytes?fmtBytes(st.sizeBytes):'?'})\n`+
+      `Session: ${st.running?'running':'not running (starts on first use, idle-closes)'}${st.currentUrl?'\nCurrent page: '+st.currentUrl:''}\n`+
+      `Private/local sites: ${b.allowPrivate()?'allowed (approval still required)':'blocked (default)'}`,
+      [[{text:'🧪 Test (open example.com)',callback_data:'browser:test'},
+        {text:'⏹ Close session',callback_data:'browser:close'}],
+       [{text:'🗑 Remove browser',callback_data:'browser:remove'}]]);
+  }
+  private async onBrowserAction(chatId:number,action:string){
+    const b=getBrowser(this.store);
+    if(action==='install'){
+      if(this.browserInstalling)return this.tg.send(chatId,'⏳ Browser install already in progress…');
+      this.browserInstalling=true;
+      const msgId=await this.tg.send(chatId,'⬇️ Downloading Lightpanda (~78 MB)… 0%');
+      let lastShown=-1;
+      try{const version=await b.install(pct=>{if(pct>=lastShown+10||pct===100){lastShown=pct;
+          this.tg.edit(chatId,msgId,`⬇️ Downloading Lightpanda (~78 MB)… ${pct}%`)}});
+        this.store.audit(this.adminId,'browser_install','lightpanda '+version);
+        await this.tg.edit(chatId,msgId,`✅ Lightpanda ${version} installed (checksum verified).`);
+        return this.browserStatus(chatId);
+      }catch(e){await this.tg.send(chatId,'❌ Browser install FAILED: '+redact((e as Error).message));return}
+      finally{this.browserInstalling=false}
+    }
+    if(action==='test'){
+      if(!b.installed())return this.browserStatus(chatId);
+      await this.tg.send(chatId,'🧪 Opening https://example.com in Lightpanda…');
+      try{const s=await b.open('https://example.com');
+        await this.tg.send(chatId,`✅ Browser test OK\nTitle: ${s.title}\n${truncate(s.text,500)}`)}
+      catch(e){await this.tg.send(chatId,'❌ Browser test FAILED: '+redact((e as Error).message))}
+      return;
+    }
+    if(action==='close'){await b.close();return this.tg.send(chatId,'⏹ Browser session closed (cookies kept).')}
+    if(action==='remove')return this.tg.send(chatId,'Remove Lightpanda binary + saved cookies? The agent loses browser tools until reinstalled.',
+      [[{text:'🗑 Yes, remove',callback_data:'browser:remove_confirm'},{text:'Cancel',callback_data:'browser:status'}]]);
+    if(action==='remove_confirm'){
+      try{await b.remove();this.store.audit(this.adminId,'browser_remove','lightpanda');
+        return this.tg.send(chatId,'🗑 Lightpanda removed.')}
+      catch(e){return this.tg.send(chatId,'❌ Remove failed: '+redact((e as Error).message))}}
+    return this.browserStatus(chatId);
   }
   private async onConv(chatId:number,userId:string,conv:Conv,text:string){
     const p=preset(conv.data.type)!;
@@ -154,7 +203,8 @@ export class Gateway{
     const result=await runAgentTask(this.store,taskId,{
       onProgress:s=>{lines.push(s);const now=Date.now();
         if(now-lastEdit>2500){lastEdit=now;this.tg.edit(chatId,progressId,'⏳ '+taskId+'\n'+truncate(lines.slice(-6).join('\n'),3000))}},
-      requestApproval:(tid,action,detail)=>this.requestApproval(tid,action,detail)});
+      requestApproval:(tid,action,detail)=>this.requestApproval(tid,action,detail),
+      sendPhoto:(p,caption)=>this.tg.sendPhoto(chatId,p,caption)});
     await this.tg.edit(chatId,progressId,`✔️ ${taskId} finished`);
     await this.tg.send(chatId,result);
     return taskId;
@@ -220,11 +270,12 @@ export class Gateway{
         return send(`exit=${r.code}\n${truncate(r.stdout+(r.stderr?'\n[stderr]\n'+r.stderr:''))||'(no output)'}`)}
       case '/settings':{
         if(arg){const[k,...v]=arg.split(/\s+/);if(!v.length)return send('Usage: /settings <key> <value>');
-          const numeric=['max_steps','task_timeout_sec','token_budget','context_token_limit','monitor_interval_sec','monitor_cpu_pct','monitor_mem_pct','monitor_disk_pct','provider_timeout_ms','provider_retries','rate_limit_per_min','max_concurrent_tasks'];
-          const allowed=[...numeric,'monitor_enabled','failover_providers','workspace_roots','plugin_auto_approve'];
+          const numeric=['max_steps','task_timeout_sec','token_budget','context_token_limit','monitor_interval_sec','monitor_cpu_pct','monitor_mem_pct','monitor_disk_pct','provider_timeout_ms','provider_retries','rate_limit_per_min','max_concurrent_tasks','browser_idle_sec'];
+          const allowed=[...numeric,'monitor_enabled','failover_providers','workspace_roots','plugin_auto_approve','browser_allow_private'];
           if(!allowed.includes(k))return send('⚠️ Setting not editable here: '+k+'\nEditable: '+allowed.join(', '));
           const val=v.join(' ');
           if(numeric.includes(k)&&!(Number(val)>0))return send('⚠️ '+k+' must be a positive number.');
+          if(k==='browser_allow_private'&&!['0','1'].includes(val))return send('⚠️ browser_allow_private must be 0 or 1.');
           if(['failover_providers','workspace_roots','plugin_auto_approve'].includes(k)){
             try{if(!Array.isArray(JSON.parse(val)))throw new Error()}catch{return send('⚠️ '+k+' must be a JSON array, e.g. ["/path"]')}}
           this.store.setSetting(k,val);return send('✅ '+k+' = '+val)}
@@ -248,6 +299,9 @@ export class Gateway{
           if(!ok)return send('❌ Update rejected.');
           return send(await applyUpdate(info));
         }catch(e){return send('❌ Update check failed: '+(e as Error).message)}}
+      case '/browser':{
+        if(['install','test','close','remove'].includes(arg))return this.onBrowserAction(chatId,arg);
+        return this.browserStatus(chatId)}
       case '/rollback':{if(!arg)return send('Usage: /rollback <taskId>');
         const{rollbackCheckpoints}=await import('./tools');const r=rollbackCheckpoints(this.store,arg.trim());
         return send(r.length?'↩️ Restored:\n'+r.join('\n'):'No checkpoints for that task.')}

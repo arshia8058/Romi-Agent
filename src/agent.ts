@@ -2,7 +2,8 @@ import {Store,ProviderRow} from './db'; import {chat,Msg,ProviderConfig} from '.
 import {ROLES,Tool,ToolContext,toolsForRole,isSensitive,validateArgs} from './tools';
 import {loadPluginTools} from './plugins'; import {estimateTokens,redact,safeJsonParse,truncate} from './util'; import {log} from './log';
 export interface AgentHooks{onProgress:(s:string)=>void;
-  requestApproval:(taskId:string,action:string,detail:string)=>Promise<boolean>}
+  requestApproval:(taskId:string,action:string,detail:string)=>Promise<boolean>;
+  sendPhoto?:(path:string,caption?:string)=>Promise<void>}
 const projectLocks=new Map<string,string>(); // projectPath -> taskId (no parallel conflicting ops)
 const cancelled=new Set<string>();
 export function cancelTask(taskId:string){cancelled.add(taskId)}
@@ -69,7 +70,8 @@ export async function runAgentTask(store:Store,taskId:string,hooks:AgentHooks):P
   let tokens=0;let finalText='';
   const ctx:ToolContext={store,taskId,userId:task.user_id,projectPath:project?.path,
     onProgress:s=>{store.updateTask(taskId,{progress:s.slice(0,500)});hooks.onProgress(s)},
-    requestApproval:(action,detail)=>hooks.requestApproval(taskId,action,detail)};
+    requestApproval:(action,detail)=>hooks.requestApproval(taskId,action,detail),
+    sendPhoto:hooks.sendPhoto};
   try{
     for(let step=1;step<=maxSteps;step++){
       if(cancelled.has(taskId)){cancelled.delete(taskId);

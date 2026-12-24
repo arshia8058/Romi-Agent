@@ -1,8 +1,10 @@
 import * as fs from 'fs'; import * as path from 'path';
 import {Store} from './db'; import {classifyCommand,detectFramework,fmtBytes,nodeEnv,runArgv,systemInfo,which} from './system';
 import {ensureDir,id,isPathInside,safeJsonParse,sha256,truncate} from './util'; import {fetchWithTimeout} from './util';
+import {getBrowser,formatSnapshot,isPrivateUrl} from './browser';
 export interface ToolContext{store:Store;taskId:string;userId:string;projectPath?:string;
-  requestApproval:(action:string,detail:string)=>Promise<boolean>;onProgress:(s:string)=>void}
+  requestApproval:(action:string,detail:string)=>Promise<boolean>;onProgress:(s:string)=>void;
+  sendPhoto?:(path:string,caption?:string)=>Promise<void>}
 export interface Tool{name:string;description:string;parameters:Record<string,unknown>;sensitive?:boolean|'dynamic';
   run:(args:Record<string,unknown>,ctx:ToolContext)=>Promise<string>}
 const str=(a:Record<string,unknown>,k:string)=>String(a[k]??'');
@@ -131,15 +133,38 @@ export const TOOLS:Tool[]=[
   run:async(a,ctx)=>ctx.store.searchMemories(str(a,'query')).map(m=>`[${m.kind}] ${m.content}`).join('\n')||'(nothing found)'},
  {name:'rollback',description:'Roll back file edits checkpointed in this task.',parameters:obj({}),
   run:async(_a,ctx)=>{const r=rollbackCheckpoints(ctx.store,ctx.taskId);return r.length?'Restored:\n'+r.join('\n'):'No checkpoints for this task'}},
+ {name:'web_read',description:'Read a web page as text/markdown. Uses the Lightpanda browser if installed (JavaScript runs), else a plain no-JS reader. Private/local URLs need admin approval.',
+  parameters:obj({url:S},['url']),sensitive:'dynamic',
+  run:async(a,ctx)=>getBrowser(ctx.store).webRead(str(a,'url'))},
+ {name:'browser_open',description:'Open a URL in the Lightpanda headless browser and return a snapshot (title, text, links, interactive elements with selectors). Requires Lightpanda installed via /browser in Telegram. Private/local URLs need admin approval.',
+  parameters:obj({url:S},['url']),sensitive:'dynamic',
+  run:async(a,ctx)=>formatSnapshot(await getBrowser(ctx.store).open(str(a,'url')))},
+ {name:'browser_snapshot',description:'Snapshot of the page currently open in the browser (title, text, links, interactive elements). Requires Lightpanda installed via /browser.',
+  parameters:obj({}),
+  run:async(_a,ctx)=>formatSnapshot(await getBrowser(ctx.store).snapshot())},
+ {name:'browser_click',description:'Click an element in the open browser page by CSS selector or visible text. Returns the new snapshot. Requires Lightpanda installed via /browser.',
+  parameters:obj({target:S},['target']),
+  run:async(a,ctx)=>formatSnapshot(await getBrowser(ctx.store).click(str(a,'target')))},
+ {name:'browser_type',description:'Type text into an input/textarea in the open browser page (CSS selector from snapshot). submit=true presses Enter / submits the form and needs admin approval. Requires Lightpanda installed via /browser.',
+  parameters:obj({selector:S,text:S,submit:{type:'boolean'}},['selector','text']),sensitive:'dynamic',
+  run:async(a,ctx)=>formatSnapshot(await getBrowser(ctx.store).type(str(a,'selector'),str(a,'text'),a.submit===true))},
+ {name:'browser_screenshot',description:'Screenshot the open browser page (PNG). Sent to the admin in Telegram when possible, else saved in workspace/browser-shots. Rendering is text-layout, not pixel-perfect Chrome. Requires Lightpanda installed via /browser.',
+  parameters:obj({}),
+  run:async(_a,ctx)=>{const shot=await getBrowser(ctx.store).screenshot();
+    if(ctx.sendPhoto){await ctx.sendPhoto(shot.path,'🌐 Browser screenshot');return `Screenshot sent to admin (${shot.bytes} bytes, saved at ${shot.path})`}
+    return `Screenshot saved: ${shot.path} (${shot.bytes} bytes)`}},
+ {name:'browser_close',description:'Close the browser session (frees RAM; cookies are kept).',
+  parameters:obj({}),
+  run:async(_a,ctx)=>{await getBrowser(ctx.store).close();return 'Browser session closed.'}},
 ];
 export const ROLES:Record<string,{label:string;tools:string[]|'all';prompt:string}>={
  main:{label:'Main Agent',tools:'all',prompt:'You are Romi-Agent, an autonomous server/coding/DevOps agent. Plan, use tools, verify results, report honestly. Never invent results.'},
- coding:{label:'Coding Agent',tools:['plan','file_read','file_write','file_edit','file_list','file_search','git','git_commit','project_detect','shell_run','memory_save','memory_search','rollback','node_env'],prompt:'You are the Coding Agent. Analyze before editing, make minimal correct changes, run tests via shell_run, verify.'},
- devops:{label:'DevOps Agent',tools:['plan','system_info','top_processes','service_status','journal_tail','listening_ports','port_check','firewall_status','node_env','docker_status','shell_run','http_check','memory_save','memory_search'],prompt:'You are the DevOps Agent. Diagnose with evidence before changing anything. Sensitive changes need approval.'},
+ coding:{label:'Coding Agent',tools:['plan','file_read','file_write','file_edit','file_list','file_search','git','git_commit','project_detect','shell_run','memory_save','memory_search','rollback','node_env','web_read'],prompt:'You are the Coding Agent. Analyze before editing, make minimal correct changes, run tests via shell_run, verify.'},
+ devops:{label:'DevOps Agent',tools:['plan','system_info','top_processes','service_status','journal_tail','listening_ports','port_check','firewall_status','node_env','docker_status','shell_run','http_check','memory_save','memory_search','web_read','browser_open','browser_snapshot','browser_screenshot'],prompt:'You are the DevOps Agent. Diagnose with evidence before changing anything. Sensitive changes need approval.'},
  debugger:{label:'Debugger Agent',tools:['plan','file_read','file_search','file_list','journal_tail','service_status','shell_run','git','memory_search','memory_save','system_info'],prompt:'You are the Debugger Agent. Find root cause from logs/code, prove it, then fix minimally.'},
- security:{label:'Security Agent',tools:['plan','system_info','listening_ports','firewall_status','journal_tail','file_read','file_search','shell_run','memory_search'],prompt:'You are the Security Agent. Audit read-only first; report risks with evidence; changes need approval.'},
- research:{label:'Research Agent',tools:['plan','http_check','memory_search','memory_save','file_read','file_search'],prompt:'You are the Research Agent. Gather evidence, cite what you checked, separate facts from guesses.'},
- monitor:{label:'Monitor Agent',tools:['system_info','top_processes','service_status','listening_ports','docker_status','http_check','journal_tail'],prompt:'You are the Monitor Agent. Report health concisely with numbers.'},
+ security:{label:'Security Agent',tools:['plan','system_info','listening_ports','firewall_status','journal_tail','file_read','file_search','shell_run','memory_search','web_read','browser_open','browser_snapshot'],prompt:'You are the Security Agent. Audit read-only first; report risks with evidence; changes need approval.'},
+ research:{label:'Research Agent',tools:['plan','http_check','memory_search','memory_save','file_read','file_search','web_read','browser_open','browser_snapshot','browser_click','browser_type','browser_screenshot','browser_close'],prompt:'You are the Research Agent. Gather evidence, cite what you checked, separate facts from guesses.'},
+ monitor:{label:'Monitor Agent',tools:['system_info','top_processes','service_status','listening_ports','docker_status','http_check','journal_tail','web_read'],prompt:'You are the Monitor Agent. Report health concisely with numbers.'},
 };
 export function toolsForRole(role:string,extra:Tool[]=[]):Tool[]{
   const r=ROLES[role]??ROLES.main;const base=r.tools==='all'?TOOLS:TOOLS.filter(t=>(r.tools as string[]).includes(t.name));
@@ -149,6 +174,10 @@ export function isSensitive(tool:Tool,args:Record<string,unknown>):{sensitive:bo
   if(tool.sensitive===true)return{sensitive:true,reason:tool.name+' always requires approval'};
   if(tool.sensitive==='dynamic'&&tool.name==='shell_run'){const argv=(args.argv as string[]||[]).map(String);
     const c=classifyCommand(argv);return{sensitive:c.dangerous,reason:c.reason}}
+  if((tool.name==='browser_open'||tool.name==='web_read')&&isPrivateUrl(String(args.url??'')))
+    return{sensitive:true,reason:'private/local URL: '+String(args.url)};
+  if(tool.name==='browser_type'&&args.submit===true)
+    return{sensitive:true,reason:'form submission via browser_type'};
   if(tool.name.startsWith('plugin_')&&tool.sensitive!==false)return{sensitive:true,reason:'plugin tool (grant in settings plugin_auto_approve to skip)'};
   return{sensitive:false,reason:''};
 }

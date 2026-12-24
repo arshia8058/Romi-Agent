@@ -16,8 +16,11 @@
 - [~] **Phase 7 — Coding Agent**: repo search/read/edit, checkpoints/rollback, git
       status/diff/log/branch, approved commit, framework detection.
       *Pending: repo mapping/context compression at scale, branch management*
-- [ ] **Phase 8 — Advanced**: multi-agent delegation, plugin hard sandbox, web
+- [~] **Phase 8 — Advanced**: multi-agent delegation, plugin hard sandbox, web
       dashboard, advanced monitoring. (Backup/update basics already done early.)
+      *Browser done early (0.2.0-preview): optional Lightpanda via /browser,
+      web_read + browser_* tools; pending real-VPS/Telegram validation and a
+      possible full-Chrome fallback for complex/login sites.*
 - [ ] **Phase 9 — Production**: security audit, integration/perf tests on clean
       Ubuntu x64+ARM64, docs polish, stable GitHub Release.
 
