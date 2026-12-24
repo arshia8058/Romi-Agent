@@ -1,0 +1,53 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci || npm install
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build && npm run sea
+      - name: Smoke test binary
+        run: |
+          ./dist/romi-agent-linux-${{ matrix.arch }} version
+          ROMI_HOME=$(mktemp -d) ./dist/romi-agent-linux-${{ matrix.arch }} status
+      - name: Pack tar.xz (smaller download)
+        run: tar -cJf dist/romi-agent-linux-${{ matrix.arch }}.tar.xz -C dist romi-agent-linux-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: romi-agent-linux-${{ matrix.arch }}
+          path: |
+            dist/romi-agent-linux-${{ matrix.arch }}
+            dist/romi-agent-linux-${{ matrix.arch }}.tar.xz
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: cd artifacts && sha256sum romi-agent-linux-* > SHA256SUMS && cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/romi-agent-linux-*
+            artifacts/SHA256SUMS
+          generate_release_notes: true
